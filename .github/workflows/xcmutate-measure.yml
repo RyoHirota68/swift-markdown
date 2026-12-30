@@ -1,0 +1,56 @@
+name: xcmutate 0.23.0 survey
+on:
+  push:
+    branches: [xcmutate-measure-0.23]
+permissions:
+  contents: read
+jobs:
+  survey:
+    if: github.repository_owner == 'RyoHirota68'
+    runs-on: ubuntu-24.04
+    container: swift:6.3
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install xcmutate 0.23.0
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse HEAD
+          apt-get update -qq && apt-get install -y -qq curl
+          swift --version
+          cd "$RUNNER_TEMP"
+          name=xcmutate-0.23.0-linux-x86_64-swift6.3
+          base=https://github.com/RyoHirota68/xcmutate/releases/download/v0.23.0
+          curl -fsSLO "$base/$name.tar.gz"
+          curl -fsSLO "$base/$name.tar.gz.sha256"
+          sha256sum -c "$name.tar.gz.sha256"
+          mkdir x && tar -xzf "$name.tar.gz" -C x
+          bin=$(dirname "$(find "$RUNNER_TEMP/x" -type f -name xcmutate | head -1)")
+          "$bin/xcmutate" --version
+          echo "$bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/reports"
+      - name: Mutants per file
+        run: |
+          xcmutate list $(git ls-files 'Sources/*.swift') > "$RUNNER_TEMP/reports/list.txt" 2> "$RUNNER_TEMP/reports/list.err" || echo "list exit $?"
+          tail -5 "$RUNNER_TEMP/reports/list.txt"; wc -l "$RUNNER_TEMP/reports/list.txt"; cat "$RUNNER_TEMP/reports/list.err" | tail -20
+      - name: Baseline build and tests
+        run: |
+          s=$(date +%s); swift build --build-tests 2>&1 | tail -3; m=$(date +%s); echo "build $((m-s)) s"
+          swift test 2>&1 | tail -5; e=$(date +%s); echo "test $((e-m)) s" | tee "$RUNNER_TEMP/reports/baseline.txt"
+      - name: xcmutate init
+        run: |
+          git clean -fdxq
+          s=$(date +%s)
+          xcmutate init 2>&1 | tee "$RUNNER_TEMP/reports/init.txt" || echo "init exit ${PIPESTATUS[0]}" | tee -a "$RUNNER_TEMP/reports/init.txt"
+          echo "init $(( $(date +%s)-s )) s" | tee -a "$RUNNER_TEMP/reports/init.txt"
+          cp xcmutate.yml "$RUNNER_TEMP/reports/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: survey
+          path: ${{ runner.temp }}/reports
