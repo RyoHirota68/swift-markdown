@@ -9,7 +9,7 @@ jobs:
     if: github.repository_owner == 'RyoHirota68'
     runs-on: ubuntu-24.04
     container: swift:6.3
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -34,12 +34,12 @@ jobs:
           "$bin/xcmutate" --version
           echo "$bin" >> "$GITHUB_PATH"
           mkdir -p "$RUNNER_TEMP/reports"
-      - name: Run the mutants before the drop
+      - name: Rerun shard 2 with logs
         run: |
           apt-get install -y -qq procps >/dev/null
           ( while true; do echo "== $(date +%T)"; ps -eo pid,ppid,pgid,stat,etimes,pcpu,args --sort=pid | grep -v ' ps -eo' | cut -c1-220; sleep 5; done ) > "$RUNNER_TEMP/reports/ps.txt" 2>&1 &
           set +e
-          xcmutate run --package . --runner swiftpm --only 'Sources/Markdown/Parser/CommonMarkConverter.swift::MarkupParser.createLeaf(state:)::switch-case-removal::b493dd2569ac5b26' --only 'Sources/Markdown/Parser/CommonMarkConverter.swift::MarkupParser.createLeaf(state:)::switch-case-removal::1b212e99cbd98dff' --only 'Sources/Markdown/Parser/CommonMarkConverter.swift::MarkupParser.createContainer(frame:state:)::switch-case-removal::85831594fe359f74' --only 'Sources/Markdown/Parser/CommonMarkConverter.swift::MarkupParser.createContainer(frame:state:)::switch-case-removal::5bebbe6a9b52581a' \
+          xcmutate run --package . --runner swiftpm --shard 2/4 --time-limit 40m \
             --report json:"$RUNNER_TEMP/reports/run.json" > "$RUNNER_TEMP/reports/run.txt" 2>&1
           echo "exit $?" | tee -a "$RUNNER_TEMP/reports/run.txt"
           tail -30 "$RUNNER_TEMP/reports/run.txt"
