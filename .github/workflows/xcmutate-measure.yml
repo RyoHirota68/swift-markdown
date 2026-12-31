@@ -8,56 +8,43 @@ jobs:
   diagnose:
     if: github.repository_owner == 'RyoHirota68'
     runs-on: ubuntu-24.04
-    container:
-      image: swift:6.3
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        core: [default, nocore]
-    defaults:
-      run:
-        shell: bash
+        coredump: [systemd, off]
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install xcmutate 0.23.0
+      - name: Core dumps on the host
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git rev-parse HEAD
-          apt-get update -qq && apt-get install -y -qq curl
-          swift --version
-          cd "$RUNNER_TEMP"
-          name=xcmutate-0.23.0-linux-x86_64-swift6.3
-          base=https://github.com/RyoHirota68/xcmutate/releases/download/v0.23.0
-          curl -fsSLO "$base/$name.tar.gz"
-          curl -fsSLO "$base/$name.tar.gz.sha256"
-          sha256sum -c "$name.tar.gz.sha256"
-          mkdir x && tar -xzf "$name.tar.gz" -C x
-          bin=$(dirname "$(find "$RUNNER_TEMP/x" -type f -name xcmutate | head -1)")
-          "$bin/xcmutate" --version
-          echo "$bin" >> "$GITHUB_PATH"
+          cat /proc/sys/kernel/core_pattern
+          if [ "${{ matrix.coredump }}" = off ]; then sudo sysctl -w kernel.core_pattern=core; fi
+          cat /proc/sys/kernel/core_pattern
           mkdir -p "$RUNNER_TEMP/reports"
-      - name: Rerun shard 2 with logs
+      - name: Rerun shard 2 in the swift:6.3 container, watching the host
         run: |
-          apt-get install -y -qq procps >/dev/null
-          ( while true; do echo "== $(date +%T) $(cut -d" " -f1-3 /proc/loadavg) mem: $(free -m | awk '/Mem:/{print $3, $2, $7}') swap: $(free -m | awk '/Swap:/{print $3}') psi: $(head -1 /proc/pressure/memory 2>/dev/null)"; echo "threads $(ps -eLo stat= | wc -l) zthreads $(ps -eLo stat= | grep -c Z) shmem $(grep -E '^(Shmem|Slab):' /proc/meminfo | tr -s ' ' | tr '\n' ' ')"; ps -eo pid,ppid,pgid,stat,nlwp,rss,etimes,pcpu,args --sort=pid | grep -v ' ps -eo' | cut -c1-220; sleep 5; done ) > "$RUNNER_TEMP/reports/ps.txt" 2>&1 &
-          set +e
-          echo "core_pattern: $(cat /proc/sys/kernel/core_pattern) ulimit -c: $(ulimit -c)"
-          if [ "${{ matrix.core }}" = nocore ]; then ulimit -c 0; fi
-          echo "ulimit -c now: $(ulimit -c)"
-          nproc; free -m
-          xcmutate run --package . --runner swiftpm --shard 2/4 --time-limit 40m \
-            --report json:"$RUNNER_TEMP/reports/run.json" > "$RUNNER_TEMP/reports/run.txt" 2>&1
-          echo "exit $?" | tee -a "$RUNNER_TEMP/reports/run.txt"
-          tail -30 "$RUNNER_TEMP/reports/run.txt"
-          ps -eo pid,ppid,pgid,stat,etimes,pcpu,args > "$RUNNER_TEMP/reports/ps-end.txt"
-          cat "$RUNNER_TEMP/reports/ps-end.txt"
-          cp -r /root/Library/Caches/xcmutate "$RUNNER_TEMP/reports/cache" 2>/dev/null
-          find "$RUNNER_TEMP/reports/cache" -name '*.o' -delete 2>/dev/null; find "$RUNNER_TEMP/reports/cache" -type d -name .build -prune -exec rm -rf {} + 2>/dev/null; true
+          ( while true; do echo "== $(date +%T) $(cut -d' ' -f1-3 /proc/loadavg) mem: $(free -m | awk '/Mem:/{print $3, $2, $7}') coredump: $(pgrep -c systemd-coredum)"; ps -eo pid,stat,rss,pcpu,comm --sort=-rss | head -8; sleep 5; done ) > "$RUNNER_TEMP/reports/host.txt" 2>&1 &
+          cat > "$RUNNER_TEMP/run.sh" <<'SH'
+          set -u
+          git config --global --add safe.directory /w
+          apt-get update -qq && apt-get install -y -qq curl >/dev/null
+          cd /tmp && name=xcmutate-0.23.0-linux-x86_64-swift6.3
+          base=https://github.com/RyoHirota68/xcmutate/releases/download/v0.23.0
+          curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256" && sha256sum -c "$name.tar.gz.sha256"
+          mkdir x && tar -xzf "$name.tar.gz" -C x
+          bin=$(dirname "$(find /tmp/x -type f -name xcmutate | head -1)")
+          cd /w && ulimit -c
+          "$bin/xcmutate" run --package . --runner swiftpm --shard 2/4 --time-limit 40m --report json:/r/run.json > /r/run.txt 2>&1
+          echo "exit $?" >> /r/run.txt
+          SH
+          ulimit_opt=""; if [ "${{ matrix.coredump }}" = off ]; then ulimit_opt="--ulimit core=0"; fi
+          docker run --rm $ulimit_opt -v "$PWD":/w -v "$RUNNER_TEMP/reports":/r -v "$RUNNER_TEMP/run.sh":/run.sh swift:6.3 bash /run.sh
+          grep -E "possibly|not used any|^  Killed|INCOMPLETE|^exit|^  time:" "$RUNNER_TEMP/reports/run.txt" | cut -c1-200
+          grep "^==" "$RUNNER_TEMP/reports/host.txt" | awk 'NR%12==1'
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: diagnose-${{ matrix.core }}
+          name: diagnose-${{ matrix.coredump }}
           path: ${{ runner.temp }}/reports
