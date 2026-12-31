@@ -1,18 +1,18 @@
-name: xcmutate 0.23.0 diagnose
+name: xcmutate 0.23.0 run without host crash handlers
 on:
   push:
     branches: [xcmutate-measure-0.23]
 permissions:
   contents: read
 jobs:
-  diagnose:
+  shard:
     if: github.repository_owner == 'RyoHirota68'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        coredump: [systemd, off]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,10 +20,10 @@ jobs:
       - name: Core dumps on the host
         run: |
           cat /proc/sys/kernel/core_pattern
-          if [ "${{ matrix.coredump }}" = off ]; then sudo sysctl -w kernel.core_pattern=core; fi
+          sudo sysctl -w kernel.core_pattern=core
           cat /proc/sys/kernel/core_pattern
           mkdir -p "$RUNNER_TEMP/reports"
-      - name: Rerun shard 2 in the swift:6.3 container, watching the host
+      - name: Shard ${{ matrix.shard }} in the swift:6.3 container
         run: |
           ( while true; do echo "== $(date +%T) $(cut -d' ' -f1-3 /proc/loadavg) mem: $(free -m | awk '/Mem:/{print $3, $2, $7}') coredump: $(pgrep -c systemd-coredum)"; ps -eo pid,stat,rss,pcpu,comm --sort=-rss | head -8; sleep 5; done ) > "$RUNNER_TEMP/reports/host.txt" 2>&1 &
           cat > "$RUNNER_TEMP/run.sh" <<'SH'
@@ -36,15 +36,42 @@ jobs:
           mkdir x && tar -xzf "$name.tar.gz" -C x
           bin=$(dirname "$(find /tmp/x -type f -name xcmutate | head -1)")
           cd /w && ulimit -c
-          "$bin/xcmutate" run --package . --runner swiftpm --shard 2/4 --time-limit 40m --report json:/r/run.json > /r/run.txt 2>&1
+          "$bin/xcmutate" run --package . --runner swiftpm --shard ${SHARD}/4 --time-limit 4h --report json:/r/shard.json > /r/run.txt 2>&1
           echo "exit $?" >> /r/run.txt
           SH
-          ulimit_opt=""; if [ "${{ matrix.coredump }}" = off ]; then ulimit_opt="--ulimit core=0"; fi
-          docker run --rm $ulimit_opt -v "$PWD":/w -v "$RUNNER_TEMP/reports":/r -v "$RUNNER_TEMP/run.sh":/run.sh swift:6.3 bash /run.sh
+          ulimit_opt="--ulimit core=0"
+          docker run --rm $ulimit_opt -e SHARD=${{ matrix.shard }} -v "$PWD":/w -v "$RUNNER_TEMP/reports":/r -v "$RUNNER_TEMP/run.sh":/run.sh swift:6.3 bash /run.sh
           grep -E "possibly|not used any|^  Killed|INCOMPLETE|^exit|^  time:" "$RUNNER_TEMP/reports/run.txt" | cut -c1-200
           grep "^==" "$RUNNER_TEMP/reports/host.txt" | awk 'NR%12==1'
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: diagnose-${{ matrix.coredump }}
+          name: shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/reports
+  merge:
+    needs: shard
+    if: always() && github.repository_owner == 'RyoHirota68'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          path: shards
+      - name: Merge
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          docker run --rm -v "$PWD":/w -v "$RUNNER_TEMP/reports":/r swift:6.3 bash -c '
+            git config --global --add safe.directory /w
+            apt-get update -qq && apt-get install -y -qq curl >/dev/null
+            cd /tmp && name=xcmutate-0.23.0-linux-x86_64-swift6.3
+            curl -fsSLO https://github.com/RyoHirota68/xcmutate/releases/download/v0.23.0/$name.tar.gz && mkdir x && tar -xzf $name.tar.gz -C x
+            bin=$(dirname "$(find /tmp/x -type f -name xcmutate | head -1)")
+            cd /w && "$bin/xcmutate" merge --root . shards/*/shard.json --report json:/r/merged.json --report html:/r/merged.html > /r/merge.txt 2>&1; echo "exit $?" >> /r/merge.txt'
+          head -12 "$RUNNER_TEMP/reports/merge.txt"; tail -3 "$RUNNER_TEMP/reports/merge.txt"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: merged
           path: ${{ runner.temp }}/reports
