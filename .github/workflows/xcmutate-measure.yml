@@ -1,77 +1,53 @@
-name: xcmutate 0.23.0 run without host crash handlers
+name: xcmutate 0.23.0 in a job container, with and without the host's crash handler
 on:
   push:
-    branches: [xcmutate-measure-0.23]
+    branches: [xcmutate-crash-handler-container]
 permissions:
   contents: read
 jobs:
-  shard:
+  shard2:
     if: github.repository_owner == 'RyoHirota68'
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        include:
+          - variant: handlers-on
+            options: ""
+          - variant: privileged-off
+            options: "--privileged --ulimit core=0"
+    container:
+      image: swift:6.3
+      options: ${{ matrix.options }}
     steps:
+      - run: apt-get update -qq && apt-get install -y -qq curl git >/dev/null
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Core dumps on the host
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Crash handler of the host
         run: |
-          cat /proc/sys/kernel/core_pattern
-          sudo sysctl -w kernel.core_pattern=core
-          cat /proc/sys/kernel/core_pattern
-          mkdir -p "$RUNNER_TEMP/reports"
-      - name: Shard ${{ matrix.shard }} in the swift:6.3 container
+          echo "before: $(cat /proc/sys/kernel/core_pattern)"; echo "ulimit -c: $(ulimit -c)"
+          if [ "${{ matrix.variant }}" = privileged-off ]; then echo core > /proc/sys/kernel/core_pattern; fi
+          echo "after: $(cat /proc/sys/kernel/core_pattern)"
+      - name: Shard 2 of 4 for 20 minutes
         run: |
-          ( while true; do echo "== $(date +%T) $(cut -d' ' -f1-3 /proc/loadavg) mem: $(free -m | awk '/Mem:/{print $3, $2, $7}') coredump: $(pgrep -c systemd-coredum)"; ps -eo pid,stat,rss,pcpu,comm --sort=-rss | head -8; sleep 5; done ) > "$RUNNER_TEMP/reports/host.txt" 2>&1 &
-          cat > "$RUNNER_TEMP/run.sh" <<'SH'
-          set -u
-          git config --global --add safe.directory /w
-          apt-get update -qq && apt-get install -y -qq curl >/dev/null
+          mkdir -p /tmp/r
+          ( while true; do echo "== $(date +%T) $(cut -d' ' -f1-3 /proc/loadavg) avail_kB: $(awk '/MemAvailable/{print $2}' /proc/meminfo)"; sleep 5; done ) > /tmp/r/host.txt 2>&1 &
           cd /tmp && name=xcmutate-0.23.0-linux-x86_64-swift6.3
           base=https://github.com/RyoHirota68/xcmutate/releases/download/v0.23.0
           curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256" && sha256sum -c "$name.tar.gz.sha256"
           mkdir x && tar -xzf "$name.tar.gz" -C x
           bin=$(dirname "$(find /tmp/x -type f -name xcmutate | head -1)")
-          cd /w && ulimit -c
-          "$bin/xcmutate" run --package . --runner swiftpm --shard ${SHARD}/4 --time-limit 4h --report json:/r/shard.json > /r/run.txt 2>&1
-          echo "exit $?" >> /r/run.txt
-          SH
-          ulimit_opt="--ulimit core=0"
-          docker run --rm $ulimit_opt -e SHARD=${{ matrix.shard }} -v "$PWD":/w -v "$RUNNER_TEMP/reports":/r -v "$RUNNER_TEMP/run.sh":/run.sh swift:6.3 bash /run.sh
-          grep -E "possibly|not used any|^  Killed|INCOMPLETE|^exit|^  time:" "$RUNNER_TEMP/reports/run.txt" | cut -c1-200
-          grep "^==" "$RUNNER_TEMP/reports/host.txt" | awk 'NR%12==1'
+          cd "$GITHUB_WORKSPACE"
+          "$bin/xcmutate" run --package . --runner swiftpm --shard 2/4 --time-limit 20m --report json:/tmp/r/shard.json > /tmp/r/run.txt 2>&1
+          echo "exit $?" >> /tmp/r/run.txt
+          grep -E "possibly|not used any|^  Killed|INCOMPLETE|^exit|^  time:" /tmp/r/run.txt | cut -c1-200
+          echo "highest load: $(awk '/^==/{print $3}' /tmp/r/host.txt | sort -n | tail -1)  lowest available kB: $(awk '/^==/{print $6}' /tmp/r/host.txt | sort -n | head -1)"
+          echo "mutants with a verdict: $(grep -cE '^xcmutate: \[[0-9]+/' /tmp/r/run.txt)"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/reports
-  merge:
-    needs: shard
-    if: always() && github.repository_owner == 'RyoHirota68'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v7
-        with:
-          path: shards
-      - name: Merge
-        run: |
-          mkdir -p "$RUNNER_TEMP/reports"
-          docker run --rm -v "$PWD":/w -v "$RUNNER_TEMP/reports":/r swift:6.3 bash -c '
-            git config --global --add safe.directory /w
-            apt-get update -qq && apt-get install -y -qq curl >/dev/null
-            cd /tmp && name=xcmutate-0.23.0-linux-x86_64-swift6.3
-            curl -fsSLO https://github.com/RyoHirota68/xcmutate/releases/download/v0.23.0/$name.tar.gz && mkdir x && tar -xzf $name.tar.gz -C x
-            bin=$(dirname "$(find /tmp/x -type f -name xcmutate | head -1)")
-            cd /w && "$bin/xcmutate" merge --root . shards/*/shard.json --report json:/r/merged.json --report html:/r/merged.html > /r/merge.txt 2>&1; echo "exit $?" >> /r/merge.txt'
-          head -12 "$RUNNER_TEMP/reports/merge.txt"; tail -3 "$RUNNER_TEMP/reports/merge.txt"
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: merged
-          path: ${{ runner.temp }}/reports
+          name: ${{ matrix.variant }}
+          path: /tmp/r
