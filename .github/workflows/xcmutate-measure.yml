@@ -8,12 +8,14 @@ jobs:
   diagnose:
     if: github.repository_owner == 'RyoHirota68'
     runs-on: ubuntu-24.04
-    container: swift:6.3
+    container:
+      image: swift:6.3
+      options: ${{ matrix.pid1 == 'init' && '--init' || '' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        backtrace: [default, off]
+        pid1: [tail, init]
     defaults:
       run:
         shell: bash
@@ -41,9 +43,9 @@ jobs:
       - name: Rerun shard 2 with logs
         run: |
           apt-get install -y -qq procps >/dev/null
-          ( while true; do echo "== $(date +%T) $(cut -d" " -f1-3 /proc/loadavg) mem: $(free -m | awk '/Mem:/{print $3, $2, $7}') swap: $(free -m | awk '/Swap:/{print $3}') psi: $(head -1 /proc/pressure/memory 2>/dev/null)"; ps -eo pid,ppid,pgid,stat,etimes,pcpu,args --sort=pid | grep -v ' ps -eo' | cut -c1-220; sleep 5; done ) > "$RUNNER_TEMP/reports/ps.txt" 2>&1 &
+          ( while true; do echo "== $(date +%T) $(cut -d" " -f1-3 /proc/loadavg) mem: $(free -m | awk '/Mem:/{print $3, $2, $7}') swap: $(free -m | awk '/Swap:/{print $3}') psi: $(head -1 /proc/pressure/memory 2>/dev/null)"; echo "threads $(ps -eLo stat= | wc -l) zthreads $(ps -eLo stat= | grep -c Z) shmem $(grep -E '^(Shmem|Slab):' /proc/meminfo | tr -s ' ' | tr '\n' ' ')"; ps -eo pid,ppid,pgid,stat,nlwp,rss,etimes,pcpu,args --sort=pid | grep -v ' ps -eo' | cut -c1-220; sleep 5; done ) > "$RUNNER_TEMP/reports/ps.txt" 2>&1 &
           set +e
-          if [ "${{ matrix.backtrace }}" = off ]; then export SWIFT_BACKTRACE=enable=no; fi
+          ps -p 1 -o args=
           nproc; free -m
           xcmutate run --package . --runner swiftpm --shard 2/4 --time-limit 40m \
             --report json:"$RUNNER_TEMP/reports/run.json" > "$RUNNER_TEMP/reports/run.txt" 2>&1
@@ -56,5 +58,5 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: diagnose-${{ matrix.backtrace }}
+          name: diagnose-${{ matrix.pid1 }}
           path: ${{ runner.temp }}/reports
