@@ -1,19 +1,15 @@
-name: xcmutate 0.23.0 run
+name: xcmutate 0.23.0 diagnose
 on:
   push:
     branches: [xcmutate-measure-0.23]
 permissions:
   contents: read
 jobs:
-  shard:
+  diagnose:
     if: github.repository_owner == 'RyoHirota68'
     runs-on: ubuntu-24.04
     container: swift:6.3
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1,2,3,4]
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -38,63 +34,21 @@ jobs:
           "$bin/xcmutate" --version
           echo "$bin" >> "$GITHUB_PATH"
           mkdir -p "$RUNNER_TEMP/reports"
-      - name: List
+      - name: Run the mutants before the drop
         run: |
-          xcmutate list > "$RUNNER_TEMP/reports/list.txt" 2>&1 || echo "list exit $?"
-          tail -2 "$RUNNER_TEMP/reports/list.txt"
-      - name: Run shard ${{ matrix.shard }}
-        run: |
-          s=$(date +%s)
+          apt-get install -y -qq procps >/dev/null
+          ( while true; do echo "== $(date +%T)"; ps -eo pid,ppid,pgid,stat,etimes,pcpu,args --sort=pid | grep -v ' ps -eo' | cut -c1-220; sleep 5; done ) > "$RUNNER_TEMP/reports/ps.txt" 2>&1 &
           set +e
-          xcmutate run --package . --runner swiftpm --shard ${{ matrix.shard }}/4 --time-limit 4h \
-            --report json:"$RUNNER_TEMP/reports/shard.json" --report html:"$RUNNER_TEMP/reports/shard.html" \
-            > "$RUNNER_TEMP/reports/run.txt" 2>&1
-          echo "exit $? after $(( $(date +%s)-s )) s" | tee -a "$RUNNER_TEMP/reports/run.txt"
-          tail -40 "$RUNNER_TEMP/reports/run.txt"
-          cp -r .xcmutate "$RUNNER_TEMP/reports/work-logs" 2>/dev/null || true
+          xcmutate run --package . --runner swiftpm --only 'Sources/Markdown/Parser/CommonMarkConverter.swift::MarkupParser.createLeaf(state:)::switch-case-removal::b493dd2569ac5b26' --only 'Sources/Markdown/Parser/CommonMarkConverter.swift::MarkupParser.createLeaf(state:)::switch-case-removal::1b212e99cbd98dff' --only 'Sources/Markdown/Parser/CommonMarkConverter.swift::MarkupParser.createContainer(frame:state:)::switch-case-removal::85831594fe359f74' --only 'Sources/Markdown/Parser/CommonMarkConverter.swift::MarkupParser.createContainer(frame:state:)::switch-case-removal::5bebbe6a9b52581a' \
+            --report json:"$RUNNER_TEMP/reports/run.json" > "$RUNNER_TEMP/reports/run.txt" 2>&1
+          echo "exit $?" | tee -a "$RUNNER_TEMP/reports/run.txt"
+          tail -30 "$RUNNER_TEMP/reports/run.txt"
+          ps -eo pid,ppid,pgid,stat,etimes,pcpu,args > "$RUNNER_TEMP/reports/ps-end.txt"
+          cat "$RUNNER_TEMP/reports/ps-end.txt"
+          cp -r /root/Library/Caches/xcmutate "$RUNNER_TEMP/reports/cache" 2>/dev/null
+          find "$RUNNER_TEMP/reports/cache" -name '*.o' -delete 2>/dev/null; find "$RUNNER_TEMP/reports/cache" -type d -name .build -prune -exec rm -rf {} + 2>/dev/null; true
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/reports
-  merge:
-    needs: shard
-    if: always() && github.repository_owner == 'RyoHirota68'
-    runs-on: ubuntu-24.04
-    container: swift:6.3
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Install xcmutate 0.23.0
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git rev-parse HEAD
-          apt-get update -qq && apt-get install -y -qq curl
-          swift --version
-          cd "$RUNNER_TEMP"
-          name=xcmutate-0.23.0-linux-x86_64-swift6.3
-          base=https://github.com/RyoHirota68/xcmutate/releases/download/v0.23.0
-          curl -fsSLO "$base/$name.tar.gz"
-          curl -fsSLO "$base/$name.tar.gz.sha256"
-          sha256sum -c "$name.tar.gz.sha256"
-          mkdir x && tar -xzf "$name.tar.gz" -C x
-          bin=$(dirname "$(find "$RUNNER_TEMP/x" -type f -name xcmutate | head -1)")
-          "$bin/xcmutate" --version
-          echo "$bin" >> "$GITHUB_PATH"
-          mkdir -p "$RUNNER_TEMP/reports"
-      - uses: actions/download-artifact@v7
-        with:
-          path: shards
-      - name: Merge
-        run: |
-          ls shards
-          xcmutate merge --root . shards/*/shard.json --report json:"$RUNNER_TEMP/reports/merged.json" --report html:"$RUNNER_TEMP/reports/merged.html" 2>&1 | tee "$RUNNER_TEMP/reports/merge.txt"
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: merged
+          name: diagnose
           path: ${{ runner.temp }}/reports
