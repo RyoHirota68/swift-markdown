@@ -44,7 +44,7 @@ jobs:
           path: ${{ runner.temp }}/xcm
       - name: Install xcmutate main
         shell: bash
-        run: chmod +x "$RUNNER_TEMP/xcm/xcmutate" && "$RUNNER_TEMP/xcm/xcmutate" --version && true
+        run: chmod +x "$RUNNER_TEMP/xcm/xcmutate"
       - name: Core dumps on the host
         run: |
           cat /proc/sys/kernel/core_pattern
@@ -86,7 +86,7 @@ jobs:
           path: ${{ runner.temp }}/xcm
       - name: Install xcmutate main
         shell: bash
-        run: chmod +x "$RUNNER_TEMP/xcm/xcmutate" && "$RUNNER_TEMP/xcm/xcmutate" --version && true
+        run: chmod +x "$RUNNER_TEMP/xcm/xcmutate"
       - uses: actions/download-artifact@v7
         with:
           path: shards
